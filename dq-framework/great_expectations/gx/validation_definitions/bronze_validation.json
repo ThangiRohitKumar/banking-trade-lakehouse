@@ -1,0 +1,22 @@
+{
+  "data": {
+    "asset": {
+      "id": "11a26852-39db-448f-81b5-3e5bb34d873c",
+      "name": "bronze_trips"
+    },
+    "batch_definition": {
+      "id": "4998a45e-d8ee-4799-b8ca-35d02932bf91",
+      "name": "whole_table"
+    },
+    "datasource": {
+      "id": "efc8a65e-9da1-48f7-bdfc-104a2c76b36c",
+      "name": "duckdb_warehouse"
+    }
+  },
+  "id": "513b8e8e-4251-4e30-89f6-c5e4dc67a58c",
+  "name": "bronze_validation",
+  "suite": {
+    "id": "821d3ac2-e4ef-40d2-a707-419c7caaaa13",
+    "name": "bronze_suite"
+  }
+}
