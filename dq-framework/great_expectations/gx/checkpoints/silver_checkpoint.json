@@ -1,0 +1,18 @@
+{
+  "actions": [
+    {
+      "name": "update_data_docs",
+      "site_names": [],
+      "type": "update_data_docs"
+    }
+  ],
+  "id": "f5d1783c-fb5e-4f1c-8757-d5e491cb59ec",
+  "name": "silver_checkpoint",
+  "result_format": "SUMMARY",
+  "validation_definitions": [
+    {
+      "id": "ff2c6625-9c4d-4f63-aa7b-5678468aa91c",
+      "name": "silver_validation"
+    }
+  ]
+}

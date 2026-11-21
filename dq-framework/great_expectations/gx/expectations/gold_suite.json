@@ -1,0 +1,29 @@
+{
+  "expectations": [
+    {
+      "id": "223d59d5-f7d2-4718-a961-dc40e1b3d9cf",
+      "kwargs": {
+        "max_value": 10000000,
+        "min_value": 1
+      },
+      "meta": {},
+      "type": "expect_table_row_count_to_be_between"
+    },
+    {
+      "id": "0f59bf8a-3a83-4715-b4a6-b093e1177626",
+      "kwargs": {
+        "column": "avg_fare",
+        "max_value": 50.0,
+        "min_value": 5.0
+      },
+      "meta": {},
+      "type": "expect_column_mean_to_be_between"
+    }
+  ],
+  "id": "47461870-cc06-47e4-a9c5-5457a312ad8a",
+  "meta": {
+    "great_expectations_version": "1.3.13"
+  },
+  "name": "gold_suite",
+  "notes": null
+}
