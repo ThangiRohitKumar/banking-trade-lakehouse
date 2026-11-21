@@ -1,0 +1,55 @@
+services:
+  # S3-compatible object storage = our "data lake" disk
+  minio:
+    # official minio/minio images were withdrawn from Docker Hub; pgsty/minio is a maintained open-source build
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin   # local-only demo credentials
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # web console -> http://localhost:9001
+    volumes:
+      - minio-data:/data
+
+  # one-shot job: wait for MinIO, then create the `lakehouse` bucket
+  minio-init:
+    image: pgsty/mc:RELEASE.2026-11-12T00-00-00Z
+    depends_on:
+      - minio
+    entrypoint: >
+      sh -c "until mc alias set local http://minio:9000 minioadmin minioadmin; do sleep 2; done &&
+             mc mb --ignore-existing local/lakehouse"
+
+  # PySpark + Delta Lake pipeline
+  spark:
+    build: .
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      LANDING_DIR: /app/data/landing
+      S3_ENDPOINT: http://minio:9000
+    volumes:
+      - ./data:/app/data            # generated CSVs land here (visible on your machine too)
+      - ivy-cache:/root/.ivy2       # cache Spark's Maven jars between runs
+      - ./src:/app/src              # edit code without rebuilding the image
+
+  # one-shot job: upload the dashboard to MinIO and make only that folder publicly readable
+  dashboard-publish:
+    image: pgsty/mc:RELEASE.2026-11-12T00-00-00Z
+    depends_on:
+      spark:
+        condition: service_completed_successfully
+    volumes:
+      - ./data/dashboard:/dashboard:ro
+    entrypoint: >
+      sh -c "mc alias set local http://minio:9000 minioadmin minioadmin &&
+             mc cp --attr 'Content-Type=text/html;Cache-Control=no-cache' /dashboard/index.html local/lakehouse/dashboard/index.html &&
+             mc anonymous set download local/lakehouse/dashboard &&
+             echo 'Dashboard: http://localhost:9000/lakehouse/dashboard/index.html'"
+
+volumes:
+  minio-data:
+  ivy-cache:
