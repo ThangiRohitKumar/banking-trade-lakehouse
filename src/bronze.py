@@ -19,18 +19,23 @@ def run(spark):
         df = (
             spark.read.option("header", True).option("sep", sep)
             .option("inferSchema", False)  # raw = strings only
-            .csv(f"file://{LANDING}/trades_{region}.csv")
+            .csv(f"file://{LANDING}/trades_{region}_batch*.csv")  # every batch landed so far
             .withColumn("region", F.lit(region.upper()))
             .withColumn("_source_file", F.col("_metadata.file_path"))
+            .withColumn("_batch", F.regexp_extract("_source_file", r"_batch(\d+)\.csv$", 1).cast("int"))
             .withColumn("_ingested_at", F.current_timestamp())
         )
         frames.append(df)
 
     bronze = frames[0].unionByName(frames[1]).unionByName(frames[2])
-    # shortcut: full overwrite each run keeps reruns idempotent; switch to append + batch_id for incremental loads
-    bronze.write.format("delta").mode("overwrite").partitionBy("region").save(BRONZE)
-    n = spark.read.format("delta").load(BRONZE).count()
-    print(f"[bronze] {n} raw rows -> {BRONZE}")
+    # shortcut: rebuild from all landed batches each run (idempotent, Delta keeps old versions);
+    # switch to append + MERGE when the landing zone gets too big to re-read
+    bronze.write.format("delta").mode("overwrite").option("overwriteSchema", True) \
+        .partitionBy("region").save(BRONZE)
+    df = spark.read.format("delta").load(BRONZE)
+    per_batch = {r["_batch"]: r["count"] for r in df.groupBy("_batch").count().collect()}
+    n = sum(per_batch.values())
+    print(f"[bronze] {n} raw rows from batches {dict(sorted(per_batch.items()))} -> {BRONZE}")
     return n
 
 

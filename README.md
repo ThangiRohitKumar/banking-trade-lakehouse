@@ -79,6 +79,7 @@ project1-lakehouse/
     ├── silver.py          # Step 2: clean / cast / dedupe
     ├── gold.py            # Step 3: daily aggregates
     ├── dashboard.py       # Step 5: Gold → one self-contained HTML dashboard
+    ├── compare_runs.py    # Step 6: what changed since the last run (Delta time travel)
     └── run_pipeline.py    # runs everything + data quality checks
 ```
 
@@ -129,10 +130,10 @@ docker compose down
 The data is seeded, so you should see exactly these numbers:
 
 ```
-wrote   5400 rows -> data/landing/trades_us.csv
-wrote   5400 rows -> data/landing/trades_eu.csv
-wrote   5400 rows -> data/landing/trades_apac.csv
-[bronze] 16200 raw rows -> s3a://lakehouse/bronze/trades
+wrote   5400 rows -> data/landing/trades_us_batch1.csv
+wrote   5400 rows -> data/landing/trades_eu_batch1.csv
+wrote   5400 rows -> data/landing/trades_apac_batch1.csv
+[bronze] 16200 raw rows from batches {1: 16200} -> s3a://lakehouse/bronze/trades
 [silver] {'bronze': 16200, 'quarantined': 150, 'exact_dupes_removed': 450, 'old_versions_removed': 600, 'silver': 15000}
 [gold] 63 daily summary rows -> s3a://lakehouse/gold/daily_trade_summary
 [checks] all passed  (silver total = 6,700,475,452.20 USD)
@@ -173,9 +174,10 @@ Plain Python, standard library only. It writes 5,000 base trades per region over
 ```python
 spark.read.option("header", True).option("sep", sep)
      .option("inferSchema", False)            # everything stays a string
-     .csv(f"file://{LANDING}/trades_{region}.csv")
+     .csv(f"file://{LANDING}/trades_{region}_batch*.csv")       # every batch landed so far
      .withColumn("region", F.lit(region.upper()))
      .withColumn("_source_file", F.col("_metadata.file_path"))   # lineage
+     .withColumn("_batch", ...)                                   # batch number from the file name
      .withColumn("_ingested_at", F.current_timestamp())
 ```
 
@@ -252,15 +254,144 @@ You can also find the file in the MinIO console: **Object Browser → lakehouse 
 
 Chart colours are fixed per region (US blue, EU orange, APAC green) on every chart and come from a colour-blind-safe palette. Every chart also has a legend and text labels, so colour is never the only clue.
 
-## 7. Try these exercises
+## 7. A second batch: how to read what changed between run 1 and run 2
 
-1. **Time travel:** after two runs, read the old version: `spark.read.format("delta").option("versionAsOf", 0).load(SILVER)`.
-2. **Incremental loads:** change Bronze from `overwrite` to `append` with a `batch_id`, then use Delta `MERGE` in Silver to upsert only changed trades.
+Real pipelines run every day, and each day's data is different. This section lands a **second batch** and shows how to read what changed.
+
+### What batch 2 contains
+
+```powershell
+$env:BATCH = "2"
+```
+
+```powershell
+docker compose up -d --force-recreate spark dashboard-publish
+```
+
+`BATCH=2` makes the generator write `trades_<region>_batch2.csv` next to the batch 1 files. Per region, batch 2 has:
+
+| Rows | What they are | What should happen |
+|---|---|---|
+| 5,000 | **New trades** for the next week (16–22 Nov), new `trade_id`s | New rows in Silver, new days in Gold |
+| 250 | **Late corrections**: last week's trades re-sent with a new quantity and a newer `updated_at` | `row_number()` keeps the newer version, so **old days in Gold get restated** |
+| 650 | The usual dirt (duplicates, same-week amendments, broken rows) | Removed or quarantined, as in batch 1 |
+
+Bronze reads **every** batch file (`trades_*_batch*.csv`) and records the batch number in a `_batch` column. Silver therefore sees batch 1 and batch 2 together, and that's why a correction in batch 2 can replace a trade from batch 1.
+
+### The key idea: every run is a saved Delta version
+
+Each run overwrites Silver and Gold, but **Delta Lake never deletes the old data straight away.** Every write becomes a new numbered **version** of the table:
+
+```
+Gold version 0  ← run 1 (batch 1)    63 rows
+Gold version 1  ← run 2 (batch 1+2) 126 rows
+```
+
+So "what changed between run 1 and run 2?" becomes "compare version 0 with version 1". That's **time travel**:
+
+```python
+spark.read.format("delta").option("versionAsOf", 0).load(GOLD)   # run 1, as it was
+spark.read.format("delta").load(GOLD)                            # latest run
+```
+
+`compare_runs.py` does this automatically at the end of every pipeline run. To compare any two versions yourself:
+
+```powershell
+docker compose run --rm spark python compare_runs.py 0 1
+```
+
+### Reading the change report, step by step
+
+This is the real output of run 2, explained part by part.
+
+**① Pipeline summary: what came in, what was cleaned**
+
+```
+[bronze] 33150 raw rows from batches {1: 16200, 2: 16950}
+[silver] {'bronze': 33150, 'quarantined': 300, 'exact_dupes_removed': 900, 'old_versions_removed': 1950, 'silver': 30000}
+[gold] 126 daily summary rows
+```
+
+Bronze now holds both batches. `old_versions_removed` jumped from 600 to **1,950**: 600 same-week amendments from each batch, plus **750 late corrections** (250 × 3 regions). Silver has 30,000 trades, one per real trade.
+
+**② Version history: which runs exist**
+
+```
+|version|timestamp          |operation|rows_written|
+|1      |2026-11-21 11:15:01|WRITE    |126         |   ← run 2
+|0      |2026-11-21 11:11:03|WRITE    |63          |   ← run 1
+```
+
+This is Delta's audit log (`DESCRIBE HISTORY`). Every run is listed with when it happened and how many rows it wrote. If a number ever looks wrong, this is where you start.
+
+**③ Silver: what happened to each trade**
+
+```
+--- SILVER trades: version 0 -> 1 ---
+  NEW         15,000     ← trade_ids that didn't exist in run 1 (next week's trades)
+  CORRECTED      750     ← same trade_id, newer updated_at: the late corrections
+  REMOVED          0     ← trades in run 1 that disappeared (should be 0; investigate if not)
+  SAME        14,250     ← untouched trades (15,000 - 750)
+```
+
+The comparison joins the two versions on `trade_id` with a full outer join:
+- a trade only in the new version is **NEW**,
+- a trade only in the old version is **REMOVED**,
+- a trade in both with a different `updated_at` is **CORRECTED**.
+
+It also shows examples:
+
+```
+|trade_id    |trade_date|old_quantity|new_quantity|old_notional_usd|new_notional_usd|corrected_at       |
+|APAC-0000002|2026-11-13|1000        |50          |25308.00        |1265.40         |2026-11-16 09:00:00|
+```
+
+Read it as: *trade APAC-0000002 happened on 13 Nov for 1,000 units. On 16 Nov the desk corrected it to 50 units, so its value dropped from $25,308 to $1,265.*
+
+**④ Gold: what happened to the report**
+
+```
+--- GOLD daily summary: version 0 -> 1 ---
+  NEW             63 rows    ← 7 new days × 3 regions × 3 asset classes
+  CHANGED         63 rows    ← every old day was restated by at least one correction
+  REMOVED          0 rows
+  SAME             0 rows
+  Total notional: 6,700,475,452.20 -> 13,710,765,022.46 USD  (delta +7,010,289,570.26)
+```
+
+```
+|trade_date|region|asset_class|old_trades|new_trades|old_usd     |new_usd     |delta_usd   |
+|2026-11-09|APAC  |INDEX      |146       |146       |594325572.62|557619414.26|-36706158.36|
+```
+
+Read it as: *the 9 Nov APAC index total that management saw after run 1 ($594.3M) is now $557.6M, $36.7M lower, because some of those trades were corrected later.* `old_trades` equals `new_trades` because a correction **replaces** a trade instead of adding one: the count stays the same and the value changes.
+
+The script also checks that every row's `delta_usd` adds up exactly to the change in the grand total, so no money is lost in the comparison.
+
+### Why this matters (the lesson)
+
+| Question a manager asks | Where you find the answer |
+|---|---|
+| "Why did last Monday's number change?" | ④ Gold **CHANGED** rows, then ③ Silver **CORRECTED** trades for that date |
+| "Did we lose any trades?" | ③ **REMOVED** must be 0 |
+| "What did the report say before?" | Time travel: `versionAsOf` an older version |
+| "When was each run, and how big was it?" | ② Version history |
+
+**Re-run the same batch and nothing changes:** run `BATCH=2` again and you'll see `NEW 0, CORRECTED 0, SAME 30,000`. The pipeline is **idempotent**: the same input always produces the same output.
+
+> **How long can you time travel?** Old versions stay readable until someone runs `VACUUM`, which by default deletes data files older than **7 days**. The history log (`DESCRIBE HISTORY`) is kept for 30 days, so a version can still be listed after its data is gone. For long-term audit history, store a copy of each Gold version or use Delta's Change Data Feed.
+>
+> **Going back a batch:** running with a smaller `BATCH` (for example `BATCH=1` after `BATCH=2`) deletes the higher-numbered batch files from `data/landing`, so the next run really contains only batches 1..N.
+
+## 8. Try these exercises
+
+1. **Batch 3:** run with `BATCH=3` and read the change report. Which days were restated this time?
+2. **Incremental loads:** change Bronze from `overwrite` to `append`, then use Delta `MERGE` in Silver to upsert only changed trades instead of rebuilding everything.
 3. **Real FX rates:** replace the static `FX_TO_USD` dict with a daily FX table joined on `trade_date`.
 4. **A new region:** add `LATAM` with its own date format and currency in `generate_data.py`, `bronze.py` and `silver.py`.
 5. **Query with SQL:** `spark.sql(f"SELECT * FROM delta.\`{GOLD}\` WHERE region = 'EU'")`.
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Problem | Fix |
 |---------|-----|
@@ -273,6 +404,6 @@ Chart colours are fixed per region (US blue, EU orange, APAC green) on every cha
 | `NoSuchBucket` | The `minio-init` service did not run. Use `docker compose up --build spark` so its dependencies start. |
 | Want to start from scratch | `docker compose down -v` deletes the lake; delete `data/` to regenerate the CSVs. |
 
-## 9. Cost
+## 10. Cost
 
 **₹0 / $0.** Every component is open source (Apache Spark, Delta Lake, MinIO under AGPL) and runs on your laptop. The credentials `minioadmin` / `minioadmin` are local demo defaults. Never use them on a server exposed to the internet.

@@ -2,6 +2,7 @@
 from pyspark.sql import functions as F
 
 import bronze
+import compare_runs
 import dashboard
 import generate_data
 import gold
@@ -39,8 +40,7 @@ def main():
     gold.run(spark)
     quality_checks(spark)
     dashboard.run(spark, stats)
-    print("\nGold sample:")
-    spark.read.format("delta").load(GOLD).orderBy("trade_date", "region", "asset_class").show(15, truncate=False)
+    compare_runs.run(spark)  # what changed since the previous run
     spark.stop()
 
 

@@ -1,4 +1,4 @@
-"""Generate fake US, EU and APAC trade CSVs, with realistic dirt baked in.
+"""Generate fake US, EU and APAC trade CSVs, one file per region per BATCH, with realistic dirt baked in.
 
 Each region "exports" in its own style, exactly like real upstream systems:
   US   : MM/dd/yyyy timestamps, dot decimals, USD
@@ -10,16 +10,21 @@ Dirt injected on purpose so Silver has something to clean:
   ~4% amended trades            -> same trade_id, later updated_at; keep latest via row_number()
   ~1% broken rows               -> empty trade_id / non-numeric quantity -> quarantined
   messy text                    -> " buy ", "SELL", "Sell" -> trimmed + upper-cased
+
+Batches (set BATCH=2, 3, ...): each batch is the NEXT week of trades with new trade_ids,
+plus late corrections (~5%) to trades from the previous batch. Batch N always rewrites
+batches 1..N too; the data is seeded, so earlier files come out byte-for-byte identical.
 """
 import csv
+import glob
 import os
 import random
+import re
 from datetime import datetime, timedelta
-
-random.seed(42)  # same data every run, so results are reproducible
 
 OUT_DIR = os.environ.get("LANDING_DIR", "data/landing")
 ROWS_PER_REGION = int(os.environ.get("ROWS_PER_REGION", "5000"))
+BATCH = int(os.environ.get("BATCH", "1"))
 DAYS = 7
 START = datetime(2026, 11, 9)
 
@@ -34,6 +39,7 @@ REGIONS = {
 ASSET_CLASS = {"UST10Y": "BOND", "BUND10Y": "BOND", "JGB10Y": "BOND",
                "SPY": "ETF", "SX5E": "INDEX", "N225": "INDEX"}  # everything else is EQUITY
 SIDES = ["BUY", "SELL", " buy ", "Sell", "sell"]
+QUANTITIES = [10, 50, 100, 250, 500, 1000]
 HEADER = ["trade_id", "account_id", "trader_id", "symbol", "asset_class", "side",
           "quantity", "price", "currency", "trade_ts", "updated_at"]
 
@@ -43,21 +49,24 @@ def fmt_num(x, comma):
     return s.replace(".", ",") if comma else s
 
 
-def make_rows(region, cfg):
+def make_rows(region, cfg, rng, batch, prev_rows):
+    """Return (base rows of this batch, all rows to write incl. dirt and late corrections)."""
+    start = START + timedelta(days=DAYS * (batch - 1))
+    offset = ROWS_PER_REGION * (batch - 1)  # new trade_ids per batch
     rows = []
     for i in range(ROWS_PER_REGION):
-        sym, base = random.choice(list(cfg["symbols"].items()))
-        ts = START + timedelta(days=random.randrange(DAYS), seconds=random.randrange(8 * 3600) + 8 * 3600)
+        sym, base = rng.choice(list(cfg["symbols"].items()))
+        ts = start + timedelta(days=rng.randrange(DAYS), seconds=rng.randrange(8 * 3600) + 8 * 3600)
         rows.append({
-            "trade_id": f"{region.upper()}-{i:07d}",
-            "account_id": f"ACC{random.randint(1, 300):04d}",
-            "trader_id": f"{region.upper()}T{random.randint(1, 25):02d}",
+            "trade_id": f"{region.upper()}-{i + offset:07d}",
+            "account_id": f"ACC{rng.randint(1, 300):04d}",
+            "trader_id": f"{region.upper()}T{rng.randint(1, 25):02d}",
             "symbol": sym,
             "asset_class": ASSET_CLASS.get(sym, "EQUITY"),
-            "side": random.choice(SIDES),
-            "quantity": str(random.choice([10, 50, 100, 250, 500, 1000])),
-            "price": fmt_num(base * random.uniform(0.97, 1.03), cfg["comma_decimal"]),
-            "currency": random.choice(cfg["currencies"]),
+            "side": rng.choice(SIDES),
+            "quantity": str(rng.choice(QUANTITIES)),
+            "price": fmt_num(base * rng.uniform(0.97, 1.03), cfg["comma_decimal"]),
+            "currency": rng.choice(cfg["currencies"]),
             "trade_ts": ts.strftime(cfg["fmt"]),
             "updated_at": ts.strftime(cfg["fmt"]),
             "_ts": ts,
@@ -65,40 +74,56 @@ def make_rows(region, cfg):
 
     extra = []
     # amended trades: same trade_id, quantity changed, updated 1-90 min later
-    for r in random.sample(rows, int(len(rows) * 0.04)):
+    for r in rng.sample(rows, int(len(rows) * 0.04)):
         a = dict(r)
         a["quantity"] = str(int(r["quantity"]) * 2)
-        a["updated_at"] = (r["_ts"] + timedelta(minutes=random.randint(1, 90))).strftime(cfg["fmt"])
+        a["updated_at"] = (r["_ts"] + timedelta(minutes=rng.randint(1, 90))).strftime(cfg["fmt"])
         extra.append(a)
     # exact duplicates (upstream resent the same line)
-    extra += [dict(r) for r in random.sample(rows, int(len(rows) * 0.03))]
+    extra += [dict(r) for r in rng.sample(rows, int(len(rows) * 0.03))]
     # broken rows
-    for r in random.sample(rows, int(len(rows) * 0.01)):
+    for r in rng.sample(rows, int(len(rows) * 0.01)):
         b = dict(r)
-        if random.random() < 0.5:
+        if rng.random() < 0.5:
             b["trade_id"] = ""
         else:
             b["quantity"] = "abc"
         b["trade_id"] = b["trade_id"] and b["trade_id"] + "-BAD"  # keep ids unique vs originals
         extra.append(b)
+    # late corrections: last week's trades re-sent this week with a new quantity
+    for r in rng.sample(prev_rows, int(len(prev_rows) * 0.05)) if prev_rows else []:
+        c = dict(r)
+        c["quantity"] = str(rng.choice([q for q in QUANTITIES if q != int(r["quantity"])]))
+        c["updated_at"] = (start + timedelta(hours=rng.randint(9, 17))).strftime(cfg["fmt"])
+        extra.append(c)
 
     all_rows = rows + extra
-    random.shuffle(all_rows)
-    return all_rows
+    rng.shuffle(all_rows)
+    return rows, all_rows
 
 
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
-    for region, cfg in REGIONS.items():
-        path = os.path.join(OUT_DIR, f"trades_{region}.csv")
-        rows = make_rows(region, cfg)
-        with open(path, "w", newline="", encoding="utf-8") as f:
-            # EU files use ';' as separator because their decimals use ','
-            w = csv.DictWriter(f, fieldnames=HEADER, extrasaction="ignore",
-                               delimiter=";" if cfg["comma_decimal"] else ",")
-            w.writeheader()
-            w.writerows(rows)
-        print(f"wrote {len(rows):>6} rows -> {path}")
+    # Bronze reads every batch file on disk, so drop batches above BATCH or they would still be loaded
+    for path in glob.glob(os.path.join(OUT_DIR, "trades_*_batch*.csv")):
+        m = re.search(r"_batch(\d+)\.csv$", path)
+        if m and int(m.group(1)) > BATCH:
+            os.remove(path)
+            print(f"removed {path} (batch above BATCH={BATCH})")
+    prev = {}
+    for batch in range(1, BATCH + 1):
+        rng = random.Random(41 + batch)  # batch 1 = seed 42, same data as always
+        for region, cfg in REGIONS.items():
+            base, rows = make_rows(region, cfg, rng, batch, prev.get(region))
+            prev[region] = base
+            path = os.path.join(OUT_DIR, f"trades_{region}_batch{batch}.csv")
+            with open(path, "w", newline="", encoding="utf-8") as f:
+                # EU files use ';' as separator because their decimals use ','
+                w = csv.DictWriter(f, fieldnames=HEADER, extrasaction="ignore",
+                                   delimiter=";" if cfg["comma_decimal"] else ",")
+                w.writeheader()
+                w.writerows(rows)
+            print(f"wrote {len(rows):>6} rows -> {path}")
 
 
 if __name__ == "__main__":

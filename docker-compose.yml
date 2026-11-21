@@ -31,6 +31,7 @@ services:
     environment:
       LANDING_DIR: /app/data/landing
       S3_ENDPOINT: http://minio:9000
+      BATCH: ${BATCH:-1}            # set BATCH=2 to land the next week's batch
     volumes:
       - ./data:/app/data            # generated CSVs land here (visible on your machine too)
       - ivy-cache:/root/.ivy2       # cache Spark's Maven jars between runs
