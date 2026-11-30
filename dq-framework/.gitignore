@@ -1,0 +1,3 @@
+duckdb/*.duckdb*
+great_expectations/gx/uncommitted/
+logs/

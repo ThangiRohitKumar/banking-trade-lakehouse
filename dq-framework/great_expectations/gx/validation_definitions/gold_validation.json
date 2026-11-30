@@ -1,0 +1,22 @@
+{
+  "data": {
+    "asset": {
+      "id": "d777e6d1-5835-4467-a0dc-0e5f5309c332",
+      "name": "gold_metrics"
+    },
+    "batch_definition": {
+      "id": "92287beb-83a6-4e6a-b434-fe7908593de4",
+      "name": "whole_table"
+    },
+    "datasource": {
+      "id": "efc8a65e-9da1-48f7-bdfc-104a2c76b36c",
+      "name": "duckdb_warehouse"
+    }
+  },
+  "id": "b9d059a4-2476-41ab-89bf-ac9952ff511c",
+  "name": "gold_validation",
+  "suite": {
+    "id": "47461870-cc06-47e4-a9c5-5457a312ad8a",
+    "name": "gold_suite"
+  }
+}

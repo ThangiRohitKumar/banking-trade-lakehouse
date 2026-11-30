@@ -1,0 +1,50 @@
+{
+  "expectations": [
+    {
+      "id": "707608b6-821c-4804-b6af-0ff35d32101a",
+      "kwargs": {
+        "column_list": [
+          "pickup_datetime",
+          "dropoff_datetime",
+          "passenger_count",
+          "trip_distance",
+          "fare_amount",
+          "tip_amount"
+        ]
+      },
+      "meta": {},
+      "type": "expect_table_columns_to_match_ordered_list"
+    },
+    {
+      "id": "1e8d8527-9368-474c-be9f-802abd6f4e16",
+      "kwargs": {
+        "column": "pickup_datetime"
+      },
+      "meta": {},
+      "type": "expect_column_values_to_not_be_null"
+    },
+    {
+      "id": "61336eba-aea5-456a-aff2-3b436700b09b",
+      "kwargs": {
+        "column": "fare_amount"
+      },
+      "meta": {},
+      "type": "expect_column_values_to_not_be_null"
+    },
+    {
+      "id": "87dba9dc-606a-41f3-9556-94a759364d3b",
+      "kwargs": {
+        "column": "passenger_count",
+        "mostly": 0.8
+      },
+      "meta": {},
+      "type": "expect_column_values_to_not_be_null"
+    }
+  ],
+  "id": "821d3ac2-e4ef-40d2-a707-419c7caaaa13",
+  "meta": {
+    "great_expectations_version": "1.3.13"
+  },
+  "name": "bronze_suite",
+  "notes": null
+}
